@@ -114,6 +114,20 @@
   .v-info .big { display: flex; justify-content: space-between; color: #fff; font-size: 16px; font-weight: 700; }
   .v-info a { color: #8fb0ff; }
   .v-hint { color: #7d879a; font-size: 11px; margin-top: 4px; }
+  /* 右上角筛选司机；按上传日期 / 按收票日期 */
+  .round.on { background: #fff; color: var(--blue); }
+  .mode { display: flex; gap: 4px; margin-top: 12px; padding: 3px; border-radius: 10px; background: #e3e7f0; }
+  .mode button { flex: 1; height: 34px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 14px; cursor: pointer; }
+  .mode button.on { background: #fff; color: var(--blue); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .drv-chip { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 12px; border-radius: 10px; background: #e6eaff; color: var(--blue); font-size: 14px; }
+  .drv-chip b { flex: 1; }
+  .drv-chip button { border: 0; background: none; color: var(--blue); font-size: 14px; font-weight: 700; cursor: pointer; }
+  .day .cnt { color: var(--muted); font-weight: 400; margin-right: 6px; }
+  .sheet-mask { position: fixed; inset: 0; z-index: 30; display: none; background: rgba(10,15,25,.45); }
+  .sheet-mask.show { display: block; }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 75vh; overflow: auto; padding: 14px 14px calc(14px + env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; background: #fff; }
+  .sheet h3 { margin: 2px 4px 10px; font-size: 16px; }
+  .sheet .brk { padding: 12px 6px; }
 </style>
 </head>
 <body>
@@ -123,11 +137,13 @@
     <div class="month" id="monthBox" hidden>
       <button id="prevMonth" aria-label="上个月">‹</button><span id="monthLabel"></span><button id="nextMonth" aria-label="下个月">›</button>
     </div>
+    <button class="round" id="driverBtn" aria-label="筛选司机" hidden>👤</button>
     <button class="round" id="reload" aria-label="刷新" hidden>↻</button>
   </div>
 </header>
 <div class="wrap" id="app"></div>
 <div class="toast" id="toast"></div>
+<div class="sheet-mask" id="sheet"><div class="sheet" id="sheetBody"></div></div>
 
 <div class="viewer" id="viewer">
   <div class="stage" id="stage"><div class="zoom-pct" id="zoomPct"></div></div>
@@ -145,7 +161,7 @@
 const SUPABASE_URL = "https://klltpjccnretfccnrvpo.supabase.co";
 const SUPABASE_KEY = "sb_publishable_xFOiQOnp0CbPfwu18oN1xQ_exb8LpF9";
 // =====================================================================
-const CATS = { "Fuel": "油费", "Parking": "停车费", "Car Repair": "修车", "Overtime Meal": "加班餐", "Car Wash": "洗车" };
+const CATS = { "Fuel": "油费", "Parking": "停车费", "Car Repair": "修车", "Overtime Meal": "加班餐", "Car Wash": "洗车", "Other": "其他" };
 const WEEK = "日一二三四五六";
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -163,7 +179,8 @@ function headers() {
 function store(k, v) { try { v === undefined ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
 function load(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }
 
-const state = { key: "", month: new Date(), items: [], waiting: [], by: "cat", pick: "", q: "", paper: "all", loading: false, at: null };
+const state = { key: "", month: new Date(), raw: [], rawWaiting: [], items: [], waiting: [], by: "cat", pick: "", q: "", paper: "all", loading: false, at: null,
+  mode: load("viewMode") === "recv" ? "recv" : "upload", driver: load("viewDriver") };
 state.month.setDate(1);
 
 // 口令：链接里的 ?v=… 或者手动输入一次，之后记在这台手机上
@@ -179,7 +196,7 @@ state.month.setDate(1);
 })();
 
 function gate(error) {
-  $("monthBox").hidden = $("reload").hidden = true;
+  $("monthBox").hidden = $("reload").hidden = $("driverBtn").hidden = true;
   $("app").innerHTML = `<div class="gate"><div style="font-size:34px">🔒</div><b>请输入查看口令</b>
     <div class="total-sub">口令在管理员那里，输入一次后这台手机会记住</div>
     <input id="keyInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="查看口令">
@@ -192,10 +209,11 @@ function gate(error) {
 async function fetchMonth(quiet = false) {
   if (!state.key) return gate();
   if (quiet && state.loading) return;
-  $("monthBox").hidden = $("reload").hidden = false;
+  $("monthBox").hidden = $("reload").hidden = $("driverBtn").hidden = false;
   const m = state.month;
   $("monthLabel").textContent = `${m.getFullYear()}年${m.getMonth() + 1}月`;
-  const from = new Date(m.getFullYear(), m.getMonth(), 1), to = new Date(m.getFullYear(), m.getMonth() + 1, 1);
+  // 往前多拿两个月：按收票日期看时，这个月收的票可能是前两个月上传的
+  const from = new Date(m.getFullYear(), m.getMonth() - 2, 1), to = new Date(m.getFullYear(), m.getMonth() + 1, 1);
   state.loading = true;
   if (!state.items.length) $("app").innerHTML = `<div class="msg">正在加载…</div>`;
   const ask = `${from.toISOString()}|${to.toISOString()}`;
@@ -214,9 +232,10 @@ async function fetchMonth(quiet = false) {
     }
     const data = JSON.parse(text);
     // 类别、金额以电脑上票夹里的为准（电脑改过就显示改过的）
-    state.items = (data.items || []).map(x => Object.assign(x, { at: new Date(x.created_at), name: x.pc_category || CATS[x.category] || x.category,
-      amount: Number(x.amount), driverAmount: Number(x.driver_amount ?? x.amount), paper: !!x.paper }));
-    state.waiting = (data.waiting || []).map(x => Object.assign(x, { at: new Date(x.created_at) }));
+    state.raw = (data.items || []).map(x => Object.assign(x, { at: new Date(x.created_at), name: x.pc_category || CATS[x.category] || x.category,
+      amount: Number(x.amount), driverAmount: Number(x.driver_amount ?? x.amount), paper: !!x.paper, paperAt: x.paper && x.paper_at ? new Date(x.paper_at) : null }));
+    state.rawWaiting = (data.waiting || []).map(x => Object.assign(x, { at: new Date(x.created_at) }));
+    derive();
     state.at = new Date();
     if (quiet) refreshQuietly(); else render();
     if (state.manual) toast("已刷新，和电脑上一致");
@@ -227,6 +246,36 @@ async function fetchMonth(quiet = false) {
     $("app").innerHTML = `<div class="msg">😕 ${esc(e.message === "Failed to fetch" ? "连不上网络，请稍后点右上角 ↻ 再试" : e.message)}</div>`;
   } finally { state.loading = false; $("reload").classList.remove("spin"); }
 }
+// 这个月要显示的票：按上传日期 = 这个月上传的；按收票日期 = 这个月收到纸质票的。再按右上角选的司机筛
+function monthRange() { const m = state.month; return [new Date(m.getFullYear(), m.getMonth(), 1), new Date(m.getFullYear(), m.getMonth() + 1, 1)]; }
+function derive() {
+  const [from, to] = monthRange();
+  const inM = d => d && d >= from && d < to;
+  const recv = state.mode === "recv";
+  state.raw.forEach(x => { x.day = recv ? x.paperAt : x.at; });
+  const mine = x => !state.driver || x.driver === state.driver;
+  state.monthAll = state.raw.filter(x => inM(x.day));
+  state.items = state.monthAll.filter(mine).sort((a, b) => b.day - a.day);
+  state.waiting = recv ? [] : state.rawWaiting.filter(x => inM(x.at) && mine(x));
+  $("driverBtn").classList.toggle("on", !!state.driver);
+}
+function openDrivers() {
+  const map = new Map();
+  for (const x of state.monthAll || []) { const g = map.get(x.driver) || { k: x.driver, n: 0, sum: 0 }; g.n++; g.sum += x.amount; map.set(x.driver, g); }
+  const rows = [...map.values()].sort((a, b) => b.sum - a.sum);
+  const all = (state.monthAll || []).reduce((t, x) => t + x.amount, 0);
+  $("sheetBody").innerHTML = `<h3>只看哪位司机（${state.mode === "recv" ? "这个月收到的票" : "这个月上传的票"}）</h3>
+    <button class="brk ${!state.driver ? "on" : ""}" data-drv=""><div class="brk-top"><span class="brk-name">全部司机</span><span class="brk-n">${(state.monthAll || []).length} 张</span><span class="brk-amt">${money(all)}</span></div></button>
+    ${rows.map(g => `<button class="brk ${state.driver === g.k ? "on" : ""}" data-drv="${esc(g.k)}"><div class="brk-top"><span class="brk-name">${esc(g.k)}</span><span class="brk-n">${g.n} 张</span><span class="brk-amt">${money(g.sum)}</span></div></button>`).join("")
+      || `<div class="empty" style="padding:16px">这个月还没有票</div>`}`;
+  $("sheet").classList.add("show");
+}
+$("driverBtn").onclick = openDrivers;
+$("sheet").addEventListener("click", e => {
+  const b = e.target.closest("[data-drv]");
+  if (b) { state.driver = b.dataset.drv; store("viewDriver", state.driver || undefined); state.pick = ""; derive(); render(); window.scrollTo(0, 0); }
+  if (b || e.target === $("sheet")) $("sheet").classList.remove("show");
+});
 // 自动刷新：正在打字、正在看大图时不重画整页，免得打断
 function refreshQuietly() {
   if (document.activeElement && document.activeElement.id === "q") return renderList();
@@ -240,8 +289,9 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 
 // 标记纸质票收到 / 没收到：手机上先改，再告诉云端；电脑上的票夹十几秒内跟着改
 async function setPaper(x, value) {
-  const old = x.paper;
+  const old = x.paper, oldAt = x.paperAt;
   x.paper = value;
+  x.paperAt = value ? new Date() : null;
   paintPaper(x);
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/set_paper`, {
@@ -256,13 +306,14 @@ async function setPaper(x, value) {
     }
     toast(value ? `#${x.code} 已标记：收到纸质票` : `#${x.code} 已改回：没收到纸质票`);
   } catch (e) {
-    x.paper = old;
+    x.paper = old; x.paperAt = oldAt;
     paintPaper(x);
     toast("没改成：" + (e.message === "Failed to fetch" ? "连不上网络" : e.message), 4000);
   }
 }
 function paintPaper(x) {
   if ($("viewer").classList.contains("show") && V.list[V.i] === x) showItem(V.tab);
+  derive();
   const y = window.scrollY;
   render();
   window.scrollTo(0, y);
@@ -272,7 +323,7 @@ function groupKey(x) { return state.by === "cat" ? x.name : state.by === "plate"
 function filtered() {
   const q = state.q.toLowerCase();
   return state.items.filter(x => (!state.pick || groupKey(x) === state.pick)
-    && (state.paper === "all" || (state.paper === "yes") === x.paper)
+    && (state.paper === "all" || state.mode === "recv" || (state.paper === "yes") === x.paper)
     && (!q || `${x.plate} ${x.driver} ${x.code} ${x.name} ${x.amount}`.toLowerCase().includes(q)));
 }
 
@@ -290,14 +341,17 @@ function render() {
   const max = rows.length ? rows[0].sum : 0;
   const noGauge = all.filter(x => x.category === "Fuel" && !x.gauge).length;
 
-  let html = `<div class="card">
-    <div class="total-label">本月合计（和电脑上票夹一致）</div>
+  const recv = state.mode === "recv";
+  let html = `<div class="mode"><button data-mode="upload" class="${recv ? "" : "on"}">按上传日期</button><button data-mode="recv" class="${recv ? "on" : ""}">按收票日期</button></div>`;
+  if (state.driver) html += `<div class="drv-chip">👤 只看 <b>${esc(state.driver)}</b><button id="clearDriver">看全部 ✕</button></div>`;
+  html += `<div class="card">
+    <div class="total-label">${recv ? "本月收到的纸质票合计" : "本月上传合计（和电脑上票夹一致）"}</div>
     <div class="total"><small>SAR</small>${money(total)}</div>
-    <div class="total-sub">共 ${all.length} 笔 · ${new Set(all.map(x => x.driver)).size} 位司机 · ${new Set(all.map(x => x.plate)).size} 辆车${state.at ? ` · ${hm(state.at)} 更新` : ""}</div>
+    <div class="total-sub">共 ${all.length} ${recv ? "张" : "笔"} · ${new Set(all.map(x => x.driver)).size} 位司机 · ${new Set(all.map(x => x.plate)).size} 辆车${recv ? ` · 收了 ${new Set(all.map(x => x.day.toDateString())).size} 次` : ""}${state.at ? ` · ${hm(state.at)} 更新` : ""}</div>
     <div class="seg">${[["cat", "按类别"], ["plate", "按车辆"], ["driver", "按司机"]].map(([k, t]) => `<button data-by="${k}" class="${state.by === k ? "on" : ""}">${t}</button>`).join("")}</div>
     ${rows.map(g => `<button class="brk ${state.pick === g.k ? "on" : ""}" data-pick="${esc(g.k)}">
       <div class="brk-top"><span class="brk-name">${esc(g.k)}</span><span class="brk-n">${g.n} 笔 · ${total ? Math.round(g.sum / total * 100) : 0}%</span><span class="brk-amt">${money(g.sum)}</span></div>
-      <div class="brk-track"><div class="brk-fill" style="width:${max ? (g.sum / max * 100).toFixed(1) : 0}%"></div></div></button>`).join("") || `<div class="empty" style="padding:16px">这个月还没有司机上传</div>`}
+      <div class="brk-track"><div class="brk-fill" style="width:${max ? (g.sum / max * 100).toFixed(1) : 0}%"></div></div></button>`).join("") || `<div class="empty" style="padding:16px">${recv ? "这个月还没有收纸质票" : "这个月还没有司机上传"}</div>`}
   </div>`;
 
   if (state.waiting.length || noGauge) {
@@ -308,7 +362,7 @@ function render() {
   }
 
   const got = all.filter(x => x.paper).length;
-  html += `<div class="paperbar">${[["all", "全部", all.length], ["no", "纸质票没收到", all.length - got], ["yes", "纸质票已收到", got]]
+  if (!recv) html += `<div class="paperbar">${[["all", "全部", all.length], ["no", "纸质票没收到", all.length - got], ["yes", "纸质票已收到", got]]
     .map(([k, t, n]) => `<button data-paper-filter="${k}" class="${state.paper === k ? "on" : ""}"><b>${n} 笔</b>${t}</button>`).join("")}</div>`;
   html += `<div class="filter"><input id="q" type="search" placeholder="搜车牌、司机、编号、金额" value="${esc(state.q)}">
     ${state.pick ? `<button class="chip" id="clearPick">${esc(state.pick)} ✕</button>` : ""}</div>`;
@@ -325,11 +379,12 @@ function renderList() {
   let lastDay = "";
   let open = false;
   list.forEach((x, i) => {
-    const d = x.at, day = `${d.getMonth() + 1}月${d.getDate()}日 周${WEEK[d.getDay()]}`;
+    const d = x.day, day = `${d.getMonth() + 1}月${d.getDate()}日 周${WEEK[d.getDay()]}`;
     if (day !== lastDay) {
       if (open) html += `</div>`;
-      const sum = list.filter(y => y.at.toDateString() === d.toDateString()).reduce((t, y) => t + y.amount, 0);
-      html += `<div class="day"><span>${day}</span><b>${money(sum)}</b></div><div class="list">`;
+      const same = list.filter(y => y.day.toDateString() === d.toDateString());
+      const sum = same.reduce((t, y) => t + y.amount, 0);
+      html += `<div class="day"><span>${day}${state.mode === "recv" ? " 收到" : " 上传"}</span><span><span class="cnt">${same.length} 张</span><b>${money(sum)}</b></span></div><div class="list">`;
       lastDay = day; open = true;
     }
     const tags = [];
@@ -347,12 +402,12 @@ function renderList() {
     html += `<div class="item ${x.paper ? "got" : ""}" data-i="${i}" role="button">
       <div class="thumb">${x.photo ? `<img loading="lazy" decoding="async" src="${photoUrl(x.photo)}" alt="" onerror="this.outerHTML='照片<br>已清理'">` : "照片<br>已清理"}${x.gauge && x.gauge.photo ? `<span class="g">2张</span>` : ""}</div>
       <div class="info"><div class="l1"><span class="cat">${esc(x.name)}</span><span class="amt">${money(x.amount)}</span></div>
-        <div class="l2">${esc(x.plate)} · ${esc(x.driver)} · ${hm(d)} · #${esc(x.code)}</div>
+        <div class="l2">${esc(x.plate)} · ${esc(x.driver)} · ${state.mode === "recv" ? `${x.at.getMonth() + 1}/${x.at.getDate()} 上传` : hm(d)} · #${esc(x.code)}</div>
         ${tags.length ? `<div class="tags">${tags.join("")}</div>` : ""}</div>
       <button class="pp ${x.paper ? "on" : ""}" data-pp="${i}">${x.paper ? "✓ 已收<br>纸质票" : "没收<br>纸质票"}</button></div>`;
   });
   if (open) html += `</div>`;
-  if (!list.length && all.length) html += `<div class="empty">${state.paper === "no" && !state.q && !state.pick ? "🎉 这个月的纸质票都收齐了" : "没有符合条件的票据"}</div>`;
+  if (!list.length && all.length) html += `<div class="empty">${state.paper === "no" && state.mode !== "recv" && !state.q && !state.pick ? "🎉 这个月的纸质票都收齐了" : "没有符合条件的票据"}</div>`;
   $("listBox").innerHTML = html;
 }
 
@@ -362,6 +417,9 @@ $("app").addEventListener("click", e => {
   const pick = e.target.closest("[data-pick]");
   if (pick) { state.pick = state.pick === pick.dataset.pick ? "" : pick.dataset.pick; return render(); }
   if (e.target.closest("#clearPick")) { state.pick = ""; return render(); }
+  const md = e.target.closest("[data-mode]");
+  if (md) { state.mode = md.dataset.mode; store("viewMode", state.mode); state.pick = ""; derive(); return render(); }
+  if (e.target.closest("#clearDriver")) { state.driver = ""; store("viewDriver"); derive(); return render(); }
   const pf = e.target.closest("[data-paper-filter]");
   if (pf) { state.paper = pf.dataset.paperFilter; return render(); }
   const pp = e.target.closest("[data-pp]");
@@ -376,7 +434,7 @@ $("app").addEventListener("input", e => {
   state.q = e.target.value;
   renderList();
 });
-function moveMonth(d) { state.month = new Date(state.month.getFullYear(), state.month.getMonth() + d, 1); state.pick = ""; state.items = []; fetchMonth(); }
+function moveMonth(d) { state.month = new Date(state.month.getFullYear(), state.month.getMonth() + d, 1); state.pick = ""; state.items = []; state.raw = []; fetchMonth(); }
 $("prevMonth").onclick = () => moveMonth(-1);
 $("nextMonth").onclick = () => moveMonth(1);
 $("reload").onclick = () => { state.manual = true; fetchMonth(); };
